@@ -14,6 +14,7 @@ const ALLOWED: &[&str] = &[
     "crates/dylib/",
     "crates/easytier-host/",
     "crates/tsnet/",
+    "crates/weft/",
     "crates/ffi/",
     "bins/",
     "tools/",

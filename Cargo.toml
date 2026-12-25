@@ -9,6 +9,7 @@ members = [
     "crates/easytier-abi",
     "crates/easytier-host",
     "crates/tsnet",
+    "crates/weft",
     "crates/net",
     "crates/tls",
     "crates/transport",
@@ -58,6 +59,7 @@ concord-dylib = { path = "crates/dylib" }
 concord-easytier-abi = { path = "crates/easytier-abi" }
 concord-easytier-host = { path = "crates/easytier-host" }
 concord-tsnet = { path = "crates/tsnet" }
+concord-weft = { path = "crates/weft" }
 concord-platform = { path = "crates/platform" }
 concord-net = { path = "crates/net" }
 concord-tls = { path = "crates/tls" }

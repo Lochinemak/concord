@@ -20,6 +20,7 @@ doctest = false
 [dependencies]
 concord-common = { workspace = true, features = ["io"] }
 concord-easytier-host = { workspace = true }
+concord-weft = { workspace = true }
 concord-config = { workspace = true }
 concord-net = { workspace = true }
 concord-platform = { workspace = true }

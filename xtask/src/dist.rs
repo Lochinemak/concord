@@ -36,6 +36,7 @@ struct Built {
     library: PathBuf,
     /// The hash the core was built to demand of the library.
     pin: Option<String>,
+    weft: Option<(PathBuf, Option<String>)>,
     easytier: Option<easytier::Plugin>,
     version: String,
     inputs: inputs::Inputs,
@@ -179,6 +180,7 @@ fn build(workspace: &Path, options: &Options) -> Result<Built, String> {
         core: artifacts.core,
         library: artifacts.library,
         pin: artifacts.pin,
+        weft: artifacts.weft,
         easytier: plugin,
         version: artifacts.version,
         inputs,
@@ -227,11 +229,12 @@ struct Artifacts {
     core: PathBuf,
     library: PathBuf,
     pin: Option<String>,
+    weft: Option<(PathBuf, Option<String>)>,
     version: String,
 }
 
 fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
-    let (mut core, mut library) = (None, None);
+    let (mut core, mut library, mut weft) = (None, None, None);
     for line in messages.lines() {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -267,6 +270,17 @@ fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
                     library = Some((path, value("CONCORD_TSNET_SHA256")));
                 }
             }
+            Some("build-script-executed") if id.contains("#concord-weft@") => {
+                let value = |name: &str| {
+                    let pairs = message["env"].as_array()?;
+                    let found = pairs.iter().find(|pair| pair[0] == name)?;
+                    found[1].as_str().map(str::to_string)
+                };
+                if let Some(file) = value("CONCORD_WEFT_LIBRARY") {
+                    let path = Path::new(&text(&message["out_dir"])).join(file);
+                    weft = Some((path, value("CONCORD_WEFT_SHA256").filter(|p| !p.is_empty())));
+                }
+            }
             _ => {}
         }
     }
@@ -277,6 +291,7 @@ fn artifacts(messages: &str, manifest: &Path) -> Result<Artifacts, String> {
         core,
         library,
         pin: Some(pin).filter(|pin| !pin.is_empty()),
+        weft,
         version,
     })
 }
@@ -375,6 +390,10 @@ fn publish(options: &Options, built: &Built) -> Result<(), String> {
     };
     let core = stage(&built.core)?;
     let library = stage(&built.library)?;
+    let weft = match &built.weft {
+        Some((path, pin)) => Some((stage(path)?, pin.as_deref())),
+        None => None,
+    };
     let plugin = match &built.easytier {
         Some(plugin) => Some((stage(&plugin.library)?, plugin.pin.as_deref())),
         None => None,
@@ -387,11 +406,19 @@ fn publish(options: &Options, built: &Built) -> Result<(), String> {
         &library.2,
         &core.1,
     )?;
+    if let Some((weft, pin)) = &weft {
+        check_pin(android, "Weft", *pin, &weft.2, &core.1)?;
+    }
     if let Some((plugin, pin)) = &plugin {
         check_pin(android, "EasyTier", *pin, &plugin.2, &core.1)?;
     }
+    let staged_weft = weft.as_ref().map(|(w, _)| w);
     let staged_plugin = plugin.as_ref().map(|(plugin, _)| plugin);
-    for (name, bytes, _) in [&core, &library].into_iter().chain(staged_plugin) {
+    for (name, bytes, _) in [&core, &library]
+        .into_iter()
+        .chain(staged_weft)
+        .chain(staged_plugin)
+    {
         let destination = out.join(name);
         let staged = staging.join(name);
         // An unchanged file keeps its modification time, so the host sees nothing new.
@@ -417,6 +444,13 @@ fn publish(options: &Options, built: &Built) -> Result<(), String> {
             "directories": listed(&built.inputs.directories)?,
         },
     });
+    if let Some((weft, pin)) = &weft {
+        content["weft"] = json!({
+            "file": name(&weft.0),
+            "sha256": weft.2,
+            "pinned": pin.is_some(),
+        });
+    }
     if let Some((plugin, pin)) = &plugin {
         content["easytier"] = json!({
             "file": name(&plugin.0),

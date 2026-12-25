@@ -32,6 +32,7 @@ fn built_with(dir: &Path, pin: Option<String>, plugin_pin: Option<String>, core:
         core: dir.join("concord"),
         library: dir.join("libconcord_tsnet.so"),
         pin,
+        weft: None,
         easytier: Some(easytier::Plugin {
             library: dir.join("libconcord_easytier.so"),
             pin: plugin_pin,

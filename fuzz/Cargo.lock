@@ -907,6 +907,7 @@ dependencies = [
  "concord-quic",
  "concord-tls",
  "concord-transport",
+ "concord-weft",
  "crc32fast",
  "flate2",
  "futures-util",
@@ -1060,6 +1061,21 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "concord-weft"
+version = "0.1.0"
+dependencies = [
+ "concord-common",
+ "concord-dylib",
+ "concord-platform",
+ "libloading 0.9.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
  "tracing",
 ]
 

@@ -678,6 +678,7 @@ pub enum ProxyKind {
     ShadowQuic(Box<ShadowQuicOpts>),
     Naive(Box<NaiveOpts>),
     EasyTier(Box<super::EasyTierOpts>),
+    Weft(Box<super::WeftOpts>),
 }
 
 impl ProxyKind {
@@ -708,6 +709,7 @@ impl ProxyKind {
             ProxyKind::ShadowQuic(_) => "shadowquic",
             ProxyKind::Naive(_) => "naive",
             ProxyKind::EasyTier(_) => "easytier",
+            ProxyKind::Weft(_) => "weft",
         }
     }
 
@@ -718,7 +720,8 @@ impl ProxyKind {
             | ProxyKind::Dns(_)
             | ProxyKind::Rematch(_)
             | ProxyKind::WireGuard(_)
-            | ProxyKind::EasyTier(_) => None,
+            | ProxyKind::EasyTier(_)
+            | ProxyKind::Weft(_) => None,
             ProxyKind::Masque(o) => Some((&o.server, o.port)),
             ProxyKind::OpenVpn(o) => Some((&o.server, o.port)),
 

@@ -12,6 +12,7 @@ mod easytier;
 mod masque;
 mod naive;
 mod transport;
+mod weft;
 use self::transport::{shadow_tls_opts, smux_opts, transport};
 mod wireguard;
 use self::wireguard::parse_wireguard;
@@ -54,6 +55,7 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "gost-relay",
     "naive",
     "easytier",
+    "weft",
 ];
 pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "zerotier", "sudoku", "trusttunnel"];
 
@@ -248,6 +250,7 @@ fn parse_typed(
         "shadowquic" => ProxyKind::ShadowQuic(Box::new(parse_shadowquic(f)?)),
         "naive" => ProxyKind::Naive(Box::new(naive::parse(f, caps)?)),
         "easytier" => ProxyKind::EasyTier(Box::new(easytier::parse(f)?)),
+        "weft" => ProxyKind::Weft(Box::new(weft::parse(f, &common.dialer_proxy)?)),
         _ => return quarantine(format!("unknown proxy type '{type_name}'")),
     };
     Ok((kind, common, smux))

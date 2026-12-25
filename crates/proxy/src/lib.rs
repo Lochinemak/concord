@@ -44,6 +44,7 @@ mod util;
 mod v2ray;
 mod vless;
 mod vmess;
+mod weft;
 mod wireguard;
 
 #[cfg(test)]

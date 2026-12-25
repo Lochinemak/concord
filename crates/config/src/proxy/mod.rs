@@ -4,6 +4,7 @@ mod parse;
 mod rematch;
 mod types;
 mod warn;
+mod weft;
 
 pub use easytier::{EasyTierOpts, EasyTierPeer};
 pub use openvpn::{OPENVPN_AUTHS, OPENVPN_CIPHERS, OpenVpnOpts, normalize_openvpn_cipher};
@@ -13,3 +14,4 @@ pub use parse::{
 pub use types::*;
 pub(crate) use warn::proxy_notes;
 pub use warn::{deprecated_fingerprint, wireguard_dns};
+pub use weft::WeftOpts;
