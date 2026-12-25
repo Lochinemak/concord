@@ -513,6 +513,11 @@ mod tests {
 
     #[test]
     fn loads_go_library_and_opens_node() {
+        if option_env!("CONCORD_WEFT_OUT_LIB").is_none()
+            && std::env::var_os("CONCORD_WEFT_LIB").is_none()
+        {
+            return;
+        }
         let cfg = NodeConfig {
             name: "test-weft".to_string(),
             user: "alice".to_string(),

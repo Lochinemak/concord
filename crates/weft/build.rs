@@ -119,13 +119,25 @@ fn build(
         cmd.env("GOARM", arm);
     }
     if goos == "darwin" {
-        if let Ok(min) = env::var("MACOSX_DEPLOYMENT_TARGET") {
-            cmd.env("CC", format!("clang -mmacosx-version-min={min}"));
+        let arch_flag = if goarch == "amd64" { "x86_64" } else { "arm64" };
+        if let Ok(min) = env::var("MACOSX_DEPLOYMENT_TARGET")
+            && !min.is_empty()
+        {
+            cmd.env(
+                "CC",
+                format!("clang -arch {arch_flag} -mmacosx-version-min={min}"),
+            )
+            .env("CGO_LDFLAGS", format!("-mmacosx-version-min={min}"));
         } else {
-            cmd.env("CC", "clang");
+            cmd.env("CC", format!("clang -arch {arch_flag}"));
         }
-    } else if goos != "windows"
-        && let Ok(cc) = env::var(cc_var)
+    } else if goos == "windows" {
+        if goarch == "arm64" {
+            cmd.env("CC", "aarch64-w64-mingw32-clang");
+        } else {
+            cmd.env("CC", "gcc");
+        }
+    } else if let Ok(cc) = env::var(cc_var)
         && !cc.is_empty()
     {
         cmd.env("CC", cc);
