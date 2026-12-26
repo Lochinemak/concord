@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CW_ABI_VERSION 1
+#define CW_ABI_VERSION 2
 
 #define CW_IO_AGAIN (-1)
 #define CW_IO_FAILED (-2)
@@ -25,7 +25,7 @@
 #define CW_LOG_WARN 2
 
 typedef int64_t (*cw_resolve_fn)(
-    const void *user,
+    uint64_t user,
     const char *host,
     size_t host_len,
     int32_t ip_version,
@@ -34,7 +34,7 @@ typedef int64_t (*cw_resolve_fn)(
 );
 
 typedef int32_t (*cw_prepare_socket_fn)(
-    const void *user,
+    uint64_t user,
     int64_t fd,
     int32_t ipv6,
     const char *dest,
@@ -42,16 +42,16 @@ typedef int32_t (*cw_prepare_socket_fn)(
 );
 
 typedef void (*cw_log_fn)(
-    const void *user,
+    uint64_t user,
     int32_t level,
     const char *msg,
     size_t msg_len
 );
 
-typedef void (*cw_ready_fn)(const void *user, int32_t events);
+typedef void (*cw_ready_fn)(uint64_t user, int32_t events);
 
 typedef struct cw_callbacks {
-    const void *user;
+    uint64_t user;
     cw_resolve_fn resolve;
     cw_prepare_socket_fn prepare_socket;
     cw_log_fn log;
@@ -95,7 +95,7 @@ static inline void cw_call_log(
     }
 }
 
-static inline void cw_call_ready(cw_ready_fn fn, const void *user, int32_t events) {
+static inline void cw_call_ready(cw_ready_fn fn, uint64_t user, int32_t events) {
     if (fn) {
         fn(user, events);
     }

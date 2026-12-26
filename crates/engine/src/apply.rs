@@ -35,7 +35,7 @@ use crate::engine::same_home;
 use crate::error::{Failure, GeoUpdateError, RuleLoadError};
 use crate::fake_ip_store::FakeIpStore;
 use crate::ops::on_parse_stack;
-use crate::resources::{GeoUpdater, GeoUrls, Identity, RuleProviders, TunnelFetcher};
+use crate::resources::{BuildFetcher, GeoUpdater, GeoUrls, Identity, RuleProviders, TunnelFetcher};
 use crate::route::RouteCounters;
 use crate::trust::TrustCache;
 use crate::views::{ConfigWarnings, log_warnings};
@@ -292,6 +292,7 @@ pub(crate) struct Globals {
     geo_urls: Arc<GeoUrls>,
     identity: Arc<Identity>,
     skip_cert_verify: bool,
+    provider_in_force: Arc<AtomicBool>,
     ip4p: bool,
     unified_delay: bool,
     pub(super) mesh: Option<Arc<dyn MeshClaims>>,
@@ -311,15 +312,26 @@ impl Globals {
                 trust: trust.clone(),
             }),
             skip_cert_verify: options.skip_cert_verify,
+            provider_in_force: Arc::new(AtomicBool::new(false)),
             ip4p: profile.dialer_ip4p_convert,
             unified_delay: profile.general.unified_delay,
             mesh,
         }
     }
 
+    fn provider_fetcher(&self, shared: &Shared) -> Arc<dyn concord_download::Fetcher> {
+        Arc::new(BuildFetcher::new(
+            shared.fetcher.clone(),
+            self.identity.clone(),
+            self.skip_cert_verify,
+            self.provider_in_force.clone(),
+        ))
+    }
+
     pub(crate) fn put_in_force(self, shared: &Shared) {
         shared.geo.urls.store(self.geo_urls);
         shared.fetcher.identity.store(self.identity);
+        self.provider_in_force.store(true, Ordering::Release);
         shared.sockets.set_ip4p(self.ip4p);
         shared
             .options
@@ -525,6 +537,7 @@ pub(crate) async fn build(
     let mesh_outbound = staged_mesh.as_ref().map(|staged| staged.outbound.clone());
     let (profile, outbounds) = build_outbounds(
         shared,
+        &globals,
         home,
         profile,
         selections.clone(),
@@ -698,6 +711,7 @@ async fn build_dns(
 )]
 async fn build_outbounds(
     shared: &Shared,
+    globals: &Globals,
     home: &Arc<HomeDir>,
     mut profile: Profile,
     selections: Arc<SelectionStore>,
@@ -721,7 +735,7 @@ async fn build_outbounds(
     let deps = GroupDeps {
         selections,
         env: env_factory,
-        fetcher: shared.fetcher.clone(),
+        fetcher: globals.provider_fetcher(shared),
         events: shared.events.clone(),
         route: shared.route.clone(),
         options: shared.options.clone(),

@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,7 +59,7 @@ type nodeEntry struct {
 type tcpEntry struct {
 	conn net.Conn
 	fn   C.cw_ready_fn
-	user unsafe.Pointer
+	user C.uint64_t
 
 	rxMu     sync.Mutex
 	rxBuf    []byte
@@ -83,7 +85,7 @@ type udpPacket struct {
 type udpEntry struct {
 	pc   net.PacketConn
 	fn   C.cw_ready_fn
-	user unsafe.Pointer
+	user C.uint64_t
 
 	rxMu      sync.Mutex
 	rxQueue   []udpPacket
@@ -171,6 +173,8 @@ func cw_node_open(
 			(*C.char)(unsafe.Pointer(&buf[0])),
 			C.size_t(len(buf)),
 		)
+		runtime.KeepAlive(hostBytes)
+		runtime.KeepAlive(buf)
 		if n <= 0 {
 			return nil, fmt.Errorf("resolve %q failed", host)
 		}
@@ -213,6 +217,7 @@ func cw_node_open(
 		ctrlErr := c.Control(func(fd uintptr) {
 			ok = C.cw_call_prepare_socket(callbacks, C.int64_t(fd), ipv6, addrPtr, C.size_t(len(addrBytes)))
 		})
+		runtime.KeepAlive(addrBytes)
 		if ctrlErr != nil {
 			return ctrlErr
 		}
@@ -239,6 +244,7 @@ func cw_node_open(
 			msgPtr = (*C.char)(unsafe.Pointer(&msgBytes[0]))
 		}
 		C.cw_call_log(callbacks, lvl, msgPtr, C.size_t(len(msgBytes)))
+		runtime.KeepAlive(msgBytes)
 	})
 
 	node, err := kernel.New(kernel.Options{
@@ -294,7 +300,10 @@ func cw_node_close(nodeID C.int64_t) {
 	nodesMu.Unlock()
 	if n != nil {
 		n.closed.Store(true)
-		go func() { _ = n.node.Close() }()
+		go func() {
+			_ = n.node.Close()
+			debug.FreeOSMemory()
+		}()
 	}
 }
 
@@ -306,7 +315,7 @@ func cw_tcp_dial(
 	port C.uint16_t,
 	timeoutMs C.int64_t,
 	readyFn C.cw_ready_fn,
-	streamUser unsafe.Pointer,
+	streamUser C.uint64_t,
 	errBuf *C.char,
 	errLen *C.size_t,
 ) C.int64_t {
@@ -473,6 +482,9 @@ func cw_tcp_read(connID C.int64_t, out *C.uint8_t, capN C.size_t) C.int64_t {
 	t.rxMu.Lock()
 	defer t.rxMu.Unlock()
 	if len(t.rxBuf) > 0 {
+		if out == nil || capN == 0 {
+			return 0
+		}
 		wasFull := len(t.rxBuf) >= tcpRxCap
 		dst := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capN))
 		n := copy(dst, t.rxBuf)
@@ -523,7 +535,7 @@ func cw_tcp_write(connID C.int64_t, data *C.uint8_t, dataLen C.size_t) C.int64_t
 	if n > avail {
 		n = avail
 	}
-	if n > 0 {
+	if n > 0 && data != nil {
 		src := unsafe.Slice((*byte)(unsafe.Pointer(data)), n)
 		t.txBuf = append(t.txBuf, src...)
 		select {
@@ -566,7 +578,7 @@ func cw_tcp_close(connID C.int64_t) {
 func cw_udp_open(
 	nodeID C.int64_t,
 	readyFn C.cw_ready_fn,
-	udpUser unsafe.Pointer,
+	udpUser C.uint64_t,
 	errBuf *C.char,
 	errLen *C.size_t,
 ) C.int64_t {
@@ -672,8 +684,11 @@ func cw_udp_recv(
 			default:
 			}
 		}
-		dst := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(outCap))
-		n := copy(dst, pkt.data)
+		var n int
+		if out != nil && outCap > 0 {
+			dst := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(outCap))
+			n = copy(dst, pkt.data)
+		}
 		if addrBuf != nil && addrLen != nil && addrCap > 0 {
 			aDst := unsafe.Slice((*byte)(unsafe.Pointer(addrBuf)), int(addrCap))
 			aN := copy(aDst, pkt.addr)
@@ -709,7 +724,7 @@ func cw_udp_send(
 	}
 	dst := cStringBytes(addrPtr, addrLen)
 	var payload []byte
-	if dataLen > 0 {
+	if dataLen > 0 && data != nil {
 		payload = C.GoBytes(unsafe.Pointer(data), C.int(dataLen))
 	}
 	var target net.Addr

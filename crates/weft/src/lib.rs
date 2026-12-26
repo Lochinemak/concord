@@ -7,10 +7,10 @@ mod host;
 mod load;
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void};
+use std::ffi::c_char;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ use serde::Serialize;
 pub use host::{Host, Io, LogLevel};
 pub use load::{LIBRARY_NAME, LoadError};
 
-pub const ABI_VERSION: i32 = 1;
+pub const ABI_VERSION: i32 = 2;
 pub const EVENT_READ: i32 = 1;
 pub const EVENT_WRITE: i32 = 2;
 pub const EVENT_CLOSE: i32 = 4;
@@ -43,14 +43,13 @@ const UDP_ADDR_BUF_LEN: usize = 300;
 
 #[repr(C)]
 struct Callbacks {
-    user: *const c_void,
-    resolve:
-        unsafe extern "C" fn(*const c_void, *const c_char, usize, i32, *mut c_char, usize) -> i64,
-    prepare_socket: unsafe extern "C" fn(*const c_void, i64, i32, *const c_char, usize) -> i32,
-    log: unsafe extern "C" fn(*const c_void, i32, *const c_char, usize),
+    user: u64,
+    resolve: unsafe extern "C" fn(u64, *const c_char, usize, i32, *mut c_char, usize) -> i64,
+    prepare_socket: unsafe extern "C" fn(u64, i64, i32, *const c_char, usize) -> i32,
+    log: unsafe extern "C" fn(u64, i32, *const c_char, usize),
 }
 
-type ReadyFn = unsafe extern "C" fn(*const c_void, i32);
+type ReadyFn = unsafe extern "C" fn(u64, i32);
 
 pub(crate) type NodeOpenFn =
     unsafe extern "C" fn(*const c_char, usize, *const Callbacks, *mut c_char, *mut usize) -> i64;
@@ -63,7 +62,7 @@ pub(crate) type TcpDialFn = unsafe extern "C" fn(
     u16,
     i64,
     ReadyFn,
-    *const c_void,
+    u64,
     *mut c_char,
     *mut usize,
 ) -> i64;
@@ -71,8 +70,7 @@ pub(crate) type TcpReadFn = unsafe extern "C" fn(i64, *mut u8, usize) -> i64;
 pub(crate) type TcpWriteFn = unsafe extern "C" fn(i64, *const u8, usize) -> i64;
 pub(crate) type TcpCloseWriteFn = unsafe extern "C" fn(i64) -> i32;
 pub(crate) type TcpCloseFn = unsafe extern "C" fn(i64);
-pub(crate) type UdpOpenFn =
-    unsafe extern "C" fn(i64, ReadyFn, *const c_void, *mut c_char, *mut usize) -> i64;
+pub(crate) type UdpOpenFn = unsafe extern "C" fn(i64, ReadyFn, u64, *mut c_char, *mut usize) -> i64;
 pub(crate) type UdpRecvFn =
     unsafe extern "C" fn(i64, *mut u8, usize, *mut c_char, usize, *mut usize) -> i64;
 pub(crate) type UdpSendFn =
@@ -149,50 +147,50 @@ fn code_to_ip_version(code: i32) -> IpVersion {
 
 type ReadyCallback = Arc<dyn Fn(i32) + Send + Sync>;
 
-static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
-static HOSTS: OnceLock<Mutex<HashMap<usize, Arc<dyn Host>>>> = OnceLock::new();
-static READIES: OnceLock<Mutex<HashMap<usize, ReadyCallback>>> = OnceLock::new();
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+static HOSTS: OnceLock<Mutex<HashMap<u64, Arc<dyn Host>>>> = OnceLock::new();
+static READIES: OnceLock<Mutex<HashMap<u64, ReadyCallback>>> = OnceLock::new();
 
-fn hosts_map() -> &'static Mutex<HashMap<usize, Arc<dyn Host>>> {
+fn hosts_map() -> &'static Mutex<HashMap<u64, Arc<dyn Host>>> {
     HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn readies_map() -> &'static Mutex<HashMap<usize, ReadyCallback>> {
+fn readies_map() -> &'static Mutex<HashMap<u64, ReadyCallback>> {
     READIES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn register_host(host: Arc<dyn Host>) -> usize {
+fn register_host(host: Arc<dyn Host>) -> u64 {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     lock(hosts_map()).insert(token, host);
     token
 }
 
-fn unregister_host(token: usize) {
+fn unregister_host(token: u64) {
     lock(hosts_map()).remove(&token);
 }
 
-fn lookup_host(token: usize) -> Option<Arc<dyn Host>> {
+fn lookup_host(token: u64) -> Option<Arc<dyn Host>> {
     lock(hosts_map()).get(&token).cloned()
 }
 
-fn register_ready(on_ready: Box<dyn Fn(i32) + Send + Sync>) -> usize {
+fn register_ready(on_ready: Box<dyn Fn(i32) + Send + Sync>) -> u64 {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     lock(readies_map()).insert(token, Arc::from(on_ready));
     token
 }
 
-fn unregister_ready(token: usize) {
+fn unregister_ready(token: u64) {
     lock(readies_map()).remove(&token);
 }
 
-fn lookup_ready(token: usize) -> Option<ReadyCallback> {
+fn lookup_ready(token: u64) -> Option<ReadyCallback> {
     lock(readies_map()).get(&token).cloned()
 }
 
 pub struct Node {
     lib: &'static Library,
     id: i64,
-    host_token: usize,
+    host_token: u64,
 }
 
 impl Node {
@@ -202,7 +200,7 @@ impl Node {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
         let host_token = register_host(host);
         let cb = Callbacks {
-            user: host_token as *const c_void,
+            user: host_token,
             resolve: cb_resolve,
             prepare_socket: cb_prepare_socket,
             log: cb_log,
@@ -245,13 +243,12 @@ impl Node {
         on_ready: Box<dyn Fn(i32) + Send + Sync>,
     ) -> io::Result<TcpConn> {
         let ready_token = register_ready(on_ready);
-        let user = ready_token as *const c_void;
         let timeout_ms = timeout
             .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
             .unwrap_or(0);
         let mut err_buf = [0u8; ERR_BUF_LEN];
         let mut err_len = err_buf.len();
-        // SAFETY: buffers are valid for the call; `user` is an opaque token looked up in `READIES`.
+        // SAFETY: buffers are valid for the call; `ready_token` is an opaque handle in `READIES`.
         let id = unsafe {
             (self.lib.fns.tcp_dial)(
                 self.id,
@@ -260,7 +257,7 @@ impl Node {
                 port,
                 timeout_ms,
                 cb_ready,
-                user,
+                ready_token,
                 err_buf.as_mut_ptr().cast::<c_char>(),
                 &mut err_len,
             )
@@ -280,15 +277,14 @@ impl Node {
 
     pub fn open_udp(&self, on_ready: Box<dyn Fn(i32) + Send + Sync>) -> io::Result<UdpAssoc> {
         let ready_token = register_ready(on_ready);
-        let user = ready_token as *const c_void;
         let mut err_buf = [0u8; ERR_BUF_LEN];
         let mut err_len = err_buf.len();
-        // SAFETY: buffers are valid for the call; `user` is an opaque token looked up in `READIES`.
+        // SAFETY: buffers are valid for the call; `ready_token` is an opaque handle in `READIES`.
         let id = unsafe {
             (self.lib.fns.udp_open)(
                 self.id,
                 cb_ready,
-                user,
+                ready_token,
                 err_buf.as_mut_ptr().cast::<c_char>(),
                 &mut err_len,
             )
@@ -318,7 +314,7 @@ impl Drop for Node {
 pub struct TcpConn {
     lib: &'static Library,
     id: i64,
-    ready_token: usize,
+    ready_token: u64,
 }
 
 impl TcpConn {
@@ -359,7 +355,7 @@ impl Drop for TcpConn {
 pub struct UdpAssoc {
     lib: &'static Library,
     id: i64,
-    ready_token: usize,
+    ready_token: u64,
 }
 
 impl UdpAssoc {
@@ -430,7 +426,7 @@ fn decode_io(n: i64) -> Io<usize> {
 }
 
 unsafe extern "C" fn cb_resolve(
-    user: *const c_void,
+    user: u64,
     host: *const c_char,
     host_len: usize,
     ip_version: i32,
@@ -438,10 +434,10 @@ unsafe extern "C" fn cb_resolve(
     out_cap: usize,
 ) -> i64 {
     catch_unwind(AssertUnwindSafe(|| {
-        if user.is_null() || host.is_null() || out_buf.is_null() || out_cap == 0 {
+        if user == 0 || host.is_null() || out_buf.is_null() || out_cap == 0 {
             return -1;
         }
-        let Some(host_impl) = lookup_host(user as usize) else {
+        let Some(host_impl) = lookup_host(user) else {
             return -1;
         };
         // SAFETY: `host` points to `host_len` valid bytes from Go.
@@ -470,17 +466,17 @@ unsafe extern "C" fn cb_resolve(
 }
 
 unsafe extern "C" fn cb_prepare_socket(
-    user: *const c_void,
+    user: u64,
     fd: i64,
     ipv6: i32,
     dest: *const c_char,
     dest_len: usize,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        if user.is_null() {
+        if user == 0 {
             return 1;
         }
-        let Some(host_impl) = lookup_host(user as usize) else {
+        let Some(host_impl) = lookup_host(user) else {
             return 0;
         };
         let dest_str = if dest.is_null() || dest_len == 0 {
@@ -495,12 +491,12 @@ unsafe extern "C" fn cb_prepare_socket(
     .unwrap_or(0)
 }
 
-unsafe extern "C" fn cb_log(user: *const c_void, level: i32, msg: *const c_char, msg_len: usize) {
+unsafe extern "C" fn cb_log(user: u64, level: i32, msg: *const c_char, msg_len: usize) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if user.is_null() || msg.is_null() || msg_len == 0 {
+        if user == 0 || msg.is_null() || msg_len == 0 {
             return;
         }
-        let Some(host_impl) = lookup_host(user as usize) else {
+        let Some(host_impl) = lookup_host(user) else {
             return;
         };
         // SAFETY: `msg` points to `msg_len` valid bytes from Go.
@@ -516,12 +512,12 @@ unsafe extern "C" fn cb_log(user: *const c_void, level: i32, msg: *const c_char,
     }));
 }
 
-unsafe extern "C" fn cb_ready(user: *const c_void, events: i32) {
+unsafe extern "C" fn cb_ready(user: u64, events: i32) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if user.is_null() {
+        if user == 0 {
             return;
         }
-        let Some(ready) = lookup_ready(user as usize) else {
+        let Some(ready) = lookup_ready(user) else {
             return;
         };
         ready(events);
@@ -587,20 +583,13 @@ mod tests {
     fn stale_callback_tokens_are_ignored() {
         let ready = register_ready(Box::new(|_| panic!("stale ready callback invoked")));
         unregister_ready(ready);
-        // SAFETY: passing an unregistered token exercises the safe lookup miss path.
-        unsafe { cb_ready(ready as *const c_void, EVENT_READ | EVENT_CLOSE) };
+        // SAFETY: passing an unregistered handle exercises the safe lookup miss path.
+        unsafe { cb_ready(ready, EVENT_READ | EVENT_CLOSE) };
 
         let host = register_host(Arc::new(TestHost));
         unregister_host(host);
         let msg = b"late log line";
-        // SAFETY: `msg` is valid for `msg.len()` bytes; token is unregistered.
-        unsafe {
-            cb_log(
-                host as *const c_void,
-                LOG_INFO,
-                msg.as_ptr().cast(),
-                msg.len(),
-            )
-        };
+        // SAFETY: `msg` is valid for `msg.len()` bytes; handle is unregistered.
+        unsafe { cb_log(host, LOG_INFO, msg.as_ptr().cast(), msg.len()) };
     }
 }

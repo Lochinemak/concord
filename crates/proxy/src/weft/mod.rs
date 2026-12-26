@@ -155,17 +155,21 @@ impl Host for ConcordWeftHost {
             .and_then(|text| text.parse::<SocketAddr>().ok())
             .map(|addr| addr.ip())
             .filter(|ip| !ip.is_unspecified());
-        match self
-            .env
-            .sockets
-            .prepare_foreign(socket, ipv6, dest_ip, &self.sock_opts)
-        {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::warn!("[Weft]({}) preparing socket failed: {err}", self.name);
-                false
-            }
-        }
+        let sockets = Arc::clone(&self.env.sockets);
+        let sock_opts = self.sock_opts.clone();
+        let name = Arc::clone(&self.name);
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(self.tasks.spawn_blocking(move || {
+            let ok = match sockets.prepare_foreign(socket, ipv6, dest_ip, &sock_opts) {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::warn!("[Weft]({name}) preparing socket failed: {err}");
+                    false
+                }
+            };
+            let _ = tx.send(ok);
+        }));
+        rx.recv().unwrap_or(false)
     }
 
     fn log(&self, level: LogLevel, line: &str) {

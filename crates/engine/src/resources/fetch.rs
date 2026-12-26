@@ -1,6 +1,7 @@
 use std::io::{self, Read, Write as _};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
@@ -44,6 +45,29 @@ pub(crate) struct FetchAs<'a> {
     fetcher: &'a TunnelFetcher,
     identity: &'a Identity,
     skip_cert_verify: bool,
+}
+
+pub(crate) struct BuildFetcher {
+    fetcher: Arc<TunnelFetcher>,
+    identity: Arc<Identity>,
+    skip_cert_verify: bool,
+    in_force: Arc<AtomicBool>,
+}
+
+impl BuildFetcher {
+    pub(crate) fn new(
+        fetcher: Arc<TunnelFetcher>,
+        identity: Arc<Identity>,
+        skip_cert_verify: bool,
+        in_force: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            fetcher,
+            identity,
+            skip_cert_verify,
+            in_force,
+        }
+    }
 }
 
 fn dial_error(err: io::Error) -> FetchError {
@@ -174,6 +198,23 @@ impl Fetcher for TunnelFetcher {
         let identity = self.identity.load_full();
         let skip_cert_verify = self.options.load().skip_cert_verify;
         self.fetch_as_with_skip(&identity, skip_cert_verify)
+            .get_into(request, sink)
+            .await
+    }
+}
+
+#[async_trait]
+impl Fetcher for BuildFetcher {
+    async fn get_into(
+        &self,
+        request: FetchRequest,
+        sink: &mut (dyn AsyncWrite + Send + Unpin),
+    ) -> Result<FetchHead, FetchError> {
+        if self.in_force.load(Ordering::Acquire) {
+            return self.fetcher.get_into(request, sink).await;
+        }
+        self.fetcher
+            .fetch_as_with_skip(&self.identity, self.skip_cert_verify)
             .get_into(request, sink)
             .await
     }
