@@ -6,12 +6,15 @@
 mod host;
 mod load;
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use concord_common::sync::lock;
 use concord_common::{IpVersion, RawSocket};
 use serde::Serialize;
 
@@ -144,14 +147,52 @@ fn code_to_ip_version(code: i32) -> IpVersion {
     }
 }
 
-struct HostBox {
-    host: Arc<dyn Host>,
+type ReadyCallback = Arc<dyn Fn(i32) + Send + Sync>;
+
+static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(1);
+static HOSTS: OnceLock<Mutex<HashMap<usize, Arc<dyn Host>>>> = OnceLock::new();
+static READIES: OnceLock<Mutex<HashMap<usize, ReadyCallback>>> = OnceLock::new();
+
+fn hosts_map() -> &'static Mutex<HashMap<usize, Arc<dyn Host>>> {
+    HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn readies_map() -> &'static Mutex<HashMap<usize, ReadyCallback>> {
+    READIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_host(host: Arc<dyn Host>) -> usize {
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    lock(hosts_map()).insert(token, host);
+    token
+}
+
+fn unregister_host(token: usize) {
+    lock(hosts_map()).remove(&token);
+}
+
+fn lookup_host(token: usize) -> Option<Arc<dyn Host>> {
+    lock(hosts_map()).get(&token).cloned()
+}
+
+fn register_ready(on_ready: Box<dyn Fn(i32) + Send + Sync>) -> usize {
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    lock(readies_map()).insert(token, Arc::from(on_ready));
+    token
+}
+
+fn unregister_ready(token: usize) {
+    lock(readies_map()).remove(&token);
+}
+
+fn lookup_ready(token: usize) -> Option<ReadyCallback> {
+    lock(readies_map()).get(&token).cloned()
 }
 
 pub struct Node {
     lib: &'static Library,
     id: i64,
-    _host: Box<HostBox>,
+    host_token: usize,
 }
 
 impl Node {
@@ -159,16 +200,16 @@ impl Node {
         let lib = Library::global()?;
         let json = serde_json::to_vec(config)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        let host_box = Box::new(HostBox { host });
+        let host_token = register_host(host);
         let cb = Callbacks {
-            user: (&*host_box as *const HostBox).cast::<c_void>(),
+            user: host_token as *const c_void,
             resolve: cb_resolve,
             prepare_socket: cb_prepare_socket,
             log: cb_log,
         };
         let mut err_buf = [0u8; ERR_BUF_LEN];
         let mut err_len = err_buf.len();
-        // SAFETY: pointers and lengths are valid for the synchronous FFI call; `host_box` outlives the node.
+        // SAFETY: pointers and lengths are valid for the synchronous FFI call; `user` is an opaque token.
         let id = unsafe {
             (lib.fns.node_open)(
                 json.as_ptr().cast::<c_char>(),
@@ -179,6 +220,7 @@ impl Node {
             )
         };
         if id <= 0 {
+            unregister_host(host_token);
             let msg = std::str::from_utf8(&err_buf[..err_len.min(err_buf.len())])
                 .unwrap_or("weft node open failed");
             return Err(io::Error::other(msg));
@@ -186,7 +228,7 @@ impl Node {
         Ok(Node {
             lib,
             id,
-            _host: host_box,
+            host_token,
         })
     }
 
@@ -202,14 +244,14 @@ impl Node {
         timeout: Option<Duration>,
         on_ready: Box<dyn Fn(i32) + Send + Sync>,
     ) -> io::Result<TcpConn> {
-        let ready_box = Box::new(ReadyBox { f: on_ready });
-        let user = (&*ready_box as *const ReadyBox).cast::<c_void>();
+        let ready_token = register_ready(on_ready);
+        let user = ready_token as *const c_void;
         let timeout_ms = timeout
             .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
             .unwrap_or(0);
         let mut err_buf = [0u8; ERR_BUF_LEN];
         let mut err_len = err_buf.len();
-        // SAFETY: buffers are valid for the call; `ready_box` is kept alive inside `TcpConn` until closed.
+        // SAFETY: buffers are valid for the call; `user` is an opaque token looked up in `READIES`.
         let id = unsafe {
             (self.lib.fns.tcp_dial)(
                 self.id,
@@ -224,6 +266,7 @@ impl Node {
             )
         };
         if id <= 0 {
+            unregister_ready(ready_token);
             let msg = std::str::from_utf8(&err_buf[..err_len.min(err_buf.len())])
                 .unwrap_or("weft tcp dial failed");
             return Err(io::Error::other(msg));
@@ -231,16 +274,16 @@ impl Node {
         Ok(TcpConn {
             lib: self.lib,
             id,
-            _ready: ready_box,
+            ready_token,
         })
     }
 
     pub fn open_udp(&self, on_ready: Box<dyn Fn(i32) + Send + Sync>) -> io::Result<UdpAssoc> {
-        let ready_box = Box::new(ReadyBox { f: on_ready });
-        let user = (&*ready_box as *const ReadyBox).cast::<c_void>();
+        let ready_token = register_ready(on_ready);
+        let user = ready_token as *const c_void;
         let mut err_buf = [0u8; ERR_BUF_LEN];
         let mut err_len = err_buf.len();
-        // SAFETY: buffers are valid for the call; `ready_box` is kept alive inside `UdpAssoc` until closed.
+        // SAFETY: buffers are valid for the call; `user` is an opaque token looked up in `READIES`.
         let id = unsafe {
             (self.lib.fns.udp_open)(
                 self.id,
@@ -251,6 +294,7 @@ impl Node {
             )
         };
         if id <= 0 {
+            unregister_ready(ready_token);
             let msg = std::str::from_utf8(&err_buf[..err_len.min(err_buf.len())])
                 .unwrap_or("weft udp open failed");
             return Err(io::Error::other(msg));
@@ -258,26 +302,23 @@ impl Node {
         Ok(UdpAssoc {
             lib: self.lib,
             id,
-            _ready: ready_box,
+            ready_token,
         })
     }
 }
 
 impl Drop for Node {
     fn drop(&mut self) {
-        // SAFETY: `self.id` is owned by `self` and closed once here; Go sets `closed` before returning.
+        unregister_host(self.host_token);
+        // SAFETY: `self.id` is owned by `self` and closed once here.
         unsafe { (self.lib.fns.node_close)(self.id) };
     }
-}
-
-struct ReadyBox {
-    f: Box<dyn Fn(i32) + Send + Sync>,
 }
 
 pub struct TcpConn {
     lib: &'static Library,
     id: i64,
-    _ready: Box<ReadyBox>,
+    ready_token: usize,
 }
 
 impl TcpConn {
@@ -309,7 +350,8 @@ impl TcpConn {
 
 impl Drop for TcpConn {
     fn drop(&mut self) {
-        // SAFETY: closes handle once before `_ready` is dropped.
+        unregister_ready(self.ready_token);
+        // SAFETY: closes handle once.
         unsafe { (self.lib.fns.tcp_close)(self.id) };
     }
 }
@@ -317,7 +359,7 @@ impl Drop for TcpConn {
 pub struct UdpAssoc {
     lib: &'static Library,
     id: i64,
-    _ready: Box<ReadyBox>,
+    ready_token: usize,
 }
 
 impl UdpAssoc {
@@ -363,6 +405,7 @@ impl UdpAssoc {
     }
 
     pub fn close(&self) {
+        unregister_ready(self.ready_token);
         // SAFETY: idempotent close in Go (`delete` + `closeOnce`).
         unsafe { (self.lib.fns.udp_close)(self.id) };
     }
@@ -398,17 +441,15 @@ unsafe extern "C" fn cb_resolve(
         if user.is_null() || host.is_null() || out_buf.is_null() || out_cap == 0 {
             return -1;
         }
-        // SAFETY: `user` points to a live `HostBox` for the lifetime of the node.
-        let host_box = unsafe { &*user.cast::<HostBox>() };
+        let Some(host_impl) = lookup_host(user as usize) else {
+            return -1;
+        };
         // SAFETY: `host` points to `host_len` valid bytes from Go.
         let host_bytes = unsafe { std::slice::from_raw_parts(host.cast::<u8>(), host_len) };
         let Ok(host_str) = std::str::from_utf8(host_bytes) else {
             return -1;
         };
-        let Some(addrs) = host_box
-            .host
-            .resolve(host_str, code_to_ip_version(ip_version))
-        else {
+        let Some(addrs) = host_impl.resolve(host_str, code_to_ip_version(ip_version)) else {
             return -1;
         };
         let joined = addrs
@@ -439,8 +480,9 @@ unsafe extern "C" fn cb_prepare_socket(
         if user.is_null() {
             return 1;
         }
-        // SAFETY: `user` points to a live `HostBox` for the lifetime of the node.
-        let host_box = unsafe { &*user.cast::<HostBox>() };
+        let Some(host_impl) = lookup_host(user as usize) else {
+            return 0;
+        };
         let dest_str = if dest.is_null() || dest_len == 0 {
             None
         } else {
@@ -448,11 +490,7 @@ unsafe extern "C" fn cb_prepare_socket(
             let bytes = unsafe { std::slice::from_raw_parts(dest.cast::<u8>(), dest_len) };
             std::str::from_utf8(bytes).ok()
         };
-        i32::from(
-            host_box
-                .host
-                .prepare_socket(RawSocket(fd), ipv6 != 0, dest_str),
-        )
+        i32::from(host_impl.prepare_socket(RawSocket(fd), ipv6 != 0, dest_str))
     }))
     .unwrap_or(0)
 }
@@ -462,8 +500,9 @@ unsafe extern "C" fn cb_log(user: *const c_void, level: i32, msg: *const c_char,
         if user.is_null() || msg.is_null() || msg_len == 0 {
             return;
         }
-        // SAFETY: `user` points to a live `HostBox`.
-        let host_box = unsafe { &*user.cast::<HostBox>() };
+        let Some(host_impl) = lookup_host(user as usize) else {
+            return;
+        };
         // SAFETY: `msg` points to `msg_len` valid bytes from Go.
         let bytes = unsafe { std::slice::from_raw_parts(msg.cast::<u8>(), msg_len) };
         if let Ok(line) = std::str::from_utf8(bytes) {
@@ -472,7 +511,7 @@ unsafe extern "C" fn cb_log(user: *const c_void, level: i32, msg: *const c_char,
                 LOG_INFO => LogLevel::Info,
                 _ => LogLevel::Debug,
             };
-            host_box.host.log(lvl, line);
+            host_impl.log(lvl, line);
         }
     }));
 }
@@ -482,9 +521,10 @@ unsafe extern "C" fn cb_ready(user: *const c_void, events: i32) {
         if user.is_null() {
             return;
         }
-        // SAFETY: `user` points to a live `ReadyBox` kept alive until handle close.
-        let ready = unsafe { &*user.cast::<ReadyBox>() };
-        (ready.f)(events);
+        let Some(ready) = lookup_ready(user as usize) else {
+            return;
+        };
+        ready(events);
     }));
 }
 
@@ -541,5 +581,26 @@ mod tests {
             .err()
             .expect("short password must be rejected by weft");
         assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn stale_callback_tokens_are_ignored() {
+        let ready = register_ready(Box::new(|_| panic!("stale ready callback invoked")));
+        unregister_ready(ready);
+        // SAFETY: passing an unregistered token exercises the safe lookup miss path.
+        unsafe { cb_ready(ready as *const c_void, EVENT_READ | EVENT_CLOSE) };
+
+        let host = register_host(Arc::new(TestHost));
+        unregister_host(host);
+        let msg = b"late log line";
+        // SAFETY: `msg` is valid for `msg.len()` bytes; token is unregistered.
+        unsafe {
+            cb_log(
+                host as *const c_void,
+                LOG_INFO,
+                msg.as_ptr().cast(),
+                msg.len(),
+            )
+        };
     }
 }

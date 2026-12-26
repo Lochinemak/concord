@@ -257,7 +257,7 @@ func cw_node_open(
 		Resolve: resolveFn,
 		Control: controlFn,
 		Log:     logFn,
-		Share:   cfg.Share,
+		Share:   "",
 	})
 	if err != nil {
 		writeErr(errBuf, errLen, err.Error())
@@ -364,7 +364,8 @@ func (t *tcpEntry) readLoop() {
 
 		n, err := t.conn.Read(tmp)
 		t.rxMu.Lock()
-		if n > 0 {
+		closed := t.rxClosed
+		if n > 0 && !closed {
 			t.rxBuf = append(t.rxBuf, tmp[:n]...)
 		}
 		if err != nil {
@@ -374,11 +375,13 @@ func (t *tcpEntry) readLoop() {
 				t.rxErr = err
 			}
 			t.rxMu.Unlock()
-			t.wake(C.CW_EVENT_READ | C.CW_EVENT_CLOSE)
+			if !closed {
+				t.wake(C.CW_EVENT_READ | C.CW_EVENT_CLOSE)
+			}
 			return
 		}
 		t.rxMu.Unlock()
-		if n > 0 {
+		if n > 0 && !closed {
 			t.wake(C.CW_EVENT_READ)
 		}
 	}
@@ -404,18 +407,31 @@ func (t *tcpEntry) writeLoop() {
 		if len(chunk) > 0 {
 			if _, err := t.conn.Write(chunk); err != nil {
 				t.txMu.Lock()
+				closed := t.txClosed
 				t.txErr = err
 				t.txMu.Unlock()
-				t.wake(C.CW_EVENT_WRITE | C.CW_EVENT_CLOSE)
+				if !closed {
+					t.wake(C.CW_EVENT_WRITE | C.CW_EVENT_CLOSE)
+				}
 				return
 			}
-			t.wake(C.CW_EVENT_WRITE)
+			t.txMu.Lock()
+			closed := t.txClosed
+			t.txMu.Unlock()
+			if !closed {
+				t.wake(C.CW_EVENT_WRITE)
+			}
 		}
 		if closeWr {
 			if cw, ok := t.conn.(interface{ CloseWrite() error }); ok {
 				_ = cw.CloseWrite()
 			}
-			t.wake(C.CW_EVENT_WRITE)
+			t.txMu.Lock()
+			closed := t.txClosed
+			t.txMu.Unlock()
+			if !closed {
+				t.wake(C.CW_EVENT_WRITE)
+			}
 			return
 		}
 	}
@@ -596,9 +612,12 @@ func (u *udpEntry) readLoop() {
 		n, addr, err := u.pc.ReadFrom(buf)
 		if err != nil {
 			u.rxMu.Lock()
+			closed := u.rxClosed
 			u.rxErr = err
 			u.rxMu.Unlock()
-			C.cw_call_ready(u.fn, u.user, C.CW_EVENT_READ|C.CW_EVENT_CLOSE)
+			if !closed {
+				C.cw_call_ready(u.fn, u.user, C.CW_EVENT_READ|C.CW_EVENT_CLOSE)
+			}
 			return
 		}
 		pkt := make([]byte, n)
@@ -608,9 +627,14 @@ func (u *udpEntry) readLoop() {
 			addrStr = addr.String()
 		}
 		u.rxMu.Lock()
-		u.rxQueue = append(u.rxQueue, udpPacket{data: pkt, addr: addrStr})
+		closed := u.rxClosed
+		if !closed {
+			u.rxQueue = append(u.rxQueue, udpPacket{data: pkt, addr: addrStr})
+		}
 		u.rxMu.Unlock()
-		C.cw_call_ready(u.fn, u.user, C.CW_EVENT_READ)
+		if !closed {
+			C.cw_call_ready(u.fn, u.user, C.CW_EVENT_READ)
+		}
 	}
 }
 
