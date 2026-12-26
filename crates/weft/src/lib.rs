@@ -94,7 +94,6 @@ pub(crate) struct Functions {
 
 pub struct Library {
     pub(crate) fns: Functions,
-    pub(crate) _lib: concord_dylib::Library,
 }
 
 static LOADED: OnceLock<Result<&'static Library, LoadError>> = OnceLock::new();
@@ -549,9 +548,7 @@ mod tests {
 
     #[test]
     fn loads_go_library_and_opens_node() {
-        if option_env!("CONCORD_WEFT_OUT_LIB").is_none()
-            && std::env::var_os("CONCORD_WEFT_LIB").is_none()
-        {
+        if std::env::var_os("CONCORD_TSNET_LIB").is_none() {
             return;
         }
         let cfg = NodeConfig {

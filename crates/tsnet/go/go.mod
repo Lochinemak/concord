@@ -1,10 +1,9 @@
 module concord/tsnet
 
-go 1.26.0
-
-toolchain go1.27.3
+go 1.27.3
 
 require (
+	github.com/congwa/weft v0.0.0-20261223103954-e976538024c7
 	github.com/sagernet/sing v0.9.7-0.20261206004715-de294b3b5cc2
 	github.com/sagernet/tailscale v1.106.3-sing-box-1.15-mod.1
 	github.com/sagernet/wireguard-go v0.0.8-0.20261126003404-5825d8004736
@@ -13,6 +12,7 @@ require (
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
+	github.com/AFK-in-RL/tsubasa v1.310.29 // indirect
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e // indirect
 	github.com/coder/websocket v1.8.15 // indirect
@@ -63,6 +63,7 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 replace github.com/sagernet/tailscale => ../../../vendor/tailscale

@@ -6,5 +6,5 @@ import "runtime/debug"
 
 func init() {
 	debug.SetGCPercent(50)
-	debug.SetMemoryLimit(96 << 20)
+	debug.SetMemoryLimit(128 << 20)
 }

@@ -20,6 +20,7 @@ use concord_common::{IpVersion, RawSocket};
 
 mod host;
 mod rx_ring;
+mod symbol;
 #[cfg(feature = "test-support")]
 mod test_support;
 

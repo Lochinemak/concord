@@ -59,7 +59,7 @@ tunables. `module::*` covers every constant in that module and its submodules th
 | `platform::transparent::*` | macOS pf direction PF_OUT = 2 for DIOCNATLOOK (net/pfvar.h) |
 | `proto::error::*` | JSON-RPC 2.0 error code -32603 Internal error (JSON-RPC 2.0 Specification §5.1); JSON-RPC 2.0 error code -32602 Invalid params (JSON-RPC 2.0 Specification §5.1); JSON-RPC 2.0 error code -32600 Invalid Request (JSON-RPC 2.0 Specification §5.1); JSON-RPC 2.0 error code -32601 Method not found (JSON-RPC 2.0 Specification §5.1); JSON-RPC 2.0 error code -32700 Parse error (JSON-RPC 2.0 Specification §5.1) |
 | `common::addr_codec::*` | SOCKS5 address encoding max length (atyp 1 + len 1 + 255-byte domain + port 2), RFC 1928 §5 |
-| `weft::*` | C ABI version, event bit flags, I/O status codes, IP version codes, log levels and FFI string buffer sizes defined in `crates/weft/go/cweft.h` |
+| `weft::*` | C ABI version, event bit flags, I/O status codes, IP version codes, log levels and FFI string buffer sizes defined in `crates/tsnet/go/cweft.h` |
 | `proxy::anytls::frame::*` | AnyTLS frame command codes 0-10, 7-byte header (cmd 1 + sid 4 + len 2) and u16 length cap: mihomo `transport/anytls/session/frame.go:8-23` |
 | `proxy::hysteria::wire::*` | Hysteria v1 wire format: protocol version 3, client hello 1+8+8+2, response and UDP message fixed field lengths; mihomo `transport/hysteria/core/protocol.go:12-40` |
 | `proxy::mieru::cipher::*` | mieru key derivation and cipher format: PBKDF2 64 iterations (`pkg/cipher/keygen.go:32`), time-salt refresh 2 min (`keygen.go:38`, both ends must agree), user-hint prefix 16 and suffix 4 (`pkg/cipher/api.go:35-36`), XChaCha20 subkey input 16 |

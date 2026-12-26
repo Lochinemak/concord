@@ -51,7 +51,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
     (
         "concord-weft",
         Opt::Inherit,
-        &["concord-common", "concord-dylib", "concord-platform"],
+        &["concord-common", "concord-tsnet"],
     ),
     (
         "concord-net",

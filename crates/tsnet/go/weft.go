@@ -28,13 +28,13 @@ import (
 )
 
 const (
-	tcpRxCap    = 256 * 1024
-	tcpTxCap    = 256 * 1024
-	udpQueueCap = 256
-	udpMaxSize  = 65535
+	weftTcpRxCap    = 256 * 1024
+	weftTcpTxCap    = 256 * 1024
+	weftUdpQueueCap = 256
+	weftUdpMaxSize  = 65535
 )
 
-type nodeConfig struct {
+type weftNodeConfig struct {
 	Name          string   `json:"name"`
 	User          string   `json:"user"`
 	Password      string   `json:"password"`
@@ -49,14 +49,14 @@ type nodeConfig struct {
 	Share         string   `json:"share"`
 }
 
-type nodeEntry struct {
+type weftNodeEntry struct {
 	node      *kernel.Node
 	cb        C.cw_callbacks
 	ipVersion int32
 	closed    atomic.Bool
 }
 
-type tcpEntry struct {
+type weftTcpEntry struct {
 	conn net.Conn
 	fn   C.cw_ready_fn
 	user C.uint64_t
@@ -68,27 +68,27 @@ type tcpEntry struct {
 	rxClosed bool
 	rxSpace  chan struct{}
 
-	txMu       sync.Mutex
-	txBuf      []byte
-	txCloseWr  bool
-	txClosed   bool
-	txErr      error
-	txData     chan struct{}
-	closeOnce  sync.Once
+	txMu      sync.Mutex
+	txBuf     []byte
+	txCloseWr bool
+	txClosed  bool
+	txErr     error
+	txData    chan struct{}
+	closeOnce sync.Once
 }
 
-type udpPacket struct {
+type weftUdpPacket struct {
 	data []byte
 	addr string
 }
 
-type udpEntry struct {
+type weftUdpEntry struct {
 	pc   net.PacketConn
 	fn   C.cw_ready_fn
 	user C.uint64_t
 
 	rxMu      sync.Mutex
-	rxQueue   []udpPacket
+	rxQueue   []weftUdpPacket
 	rxClosed  bool
 	rxErr     error
 	rxSpace   chan struct{}
@@ -96,21 +96,19 @@ type udpEntry struct {
 }
 
 var (
-	nextHandle atomic.Int64
+	weftNextHandle atomic.Int64
 
-	nodesMu sync.RWMutex
-	nodes   = map[int64]*nodeEntry{}
+	weftNodesMu sync.RWMutex
+	weftNodes   = map[int64]*weftNodeEntry{}
 
-	tcpsMu sync.RWMutex
-	tcps   = map[int64]*tcpEntry{}
+	weftTcpsMu sync.RWMutex
+	weftTcps   = map[int64]*weftTcpEntry{}
 
-	udpsMu sync.RWMutex
-	udps   = map[int64]*udpEntry{}
+	weftUdpsMu sync.RWMutex
+	weftUdps   = map[int64]*weftUdpEntry{}
 )
 
-func main() {}
-
-func writeErr(out *C.char, outLen *C.size_t, msg string) {
+func weftWriteErr(out *C.char, outLen *C.size_t, msg string) {
 	if out == nil || outLen == nil || *outLen == 0 {
 		return
 	}
@@ -120,7 +118,7 @@ func writeErr(out *C.char, outLen *C.size_t, msg string) {
 	*outLen = C.size_t(n)
 }
 
-func cStringBytes(ptr *C.char, length C.size_t) string {
+func weftCStringBytes(ptr *C.char, length C.size_t) string {
 	if ptr == nil || length == 0 {
 		return ""
 	}
@@ -141,16 +139,16 @@ func cw_node_open(
 	errLen *C.size_t,
 ) C.int64_t {
 	if cb == nil {
-		writeErr(errBuf, errLen, "missing callbacks")
+		weftWriteErr(errBuf, errLen, "missing callbacks")
 		return 0
 	}
-	var cfg nodeConfig
-	if err := json.Unmarshal([]byte(cStringBytes(cfgPtr, cfgLen)), &cfg); err != nil {
-		writeErr(errBuf, errLen, fmt.Sprintf("invalid weft config json: %v", err))
+	var cfg weftNodeConfig
+	if err := json.Unmarshal([]byte(weftCStringBytes(cfgPtr, cfgLen)), &cfg); err != nil {
+		weftWriteErr(errBuf, errLen, fmt.Sprintf("invalid weft config json: %v", err))
 		return 0
 	}
 	callbacks := *cb
-	entry := &nodeEntry{cb: callbacks, ipVersion: cfg.IPVersion}
+	entry := &weftNodeEntry{cb: callbacks, ipVersion: cfg.IPVersion}
 
 	resolveFn := func(_ context.Context, host string) ([]netip.Addr, error) {
 		if entry.closed.Load() {
@@ -266,27 +264,27 @@ func cw_node_open(
 		Share:   "",
 	})
 	if err != nil {
-		writeErr(errBuf, errLen, err.Error())
+		weftWriteErr(errBuf, errLen, err.Error())
 		return 0
 	}
 	entry.node = node
-	id := nextHandle.Add(1)
-	nodesMu.Lock()
-	nodes[id] = entry
-	nodesMu.Unlock()
+	id := weftNextHandle.Add(1)
+	weftNodesMu.Lock()
+	weftNodes[id] = entry
+	weftNodesMu.Unlock()
 	return C.int64_t(id)
 }
 
-func getNode(id int64) *nodeEntry {
-	nodesMu.RLock()
-	n := nodes[id]
-	nodesMu.RUnlock()
+func weftGetNode(id int64) *weftNodeEntry {
+	weftNodesMu.RLock()
+	n := weftNodes[id]
+	weftNodesMu.RUnlock()
 	return n
 }
 
 //export cw_node_start
 func cw_node_start(nodeID C.int64_t) {
-	if n := getNode(int64(nodeID)); n != nil && !n.closed.Load() {
+	if n := weftGetNode(int64(nodeID)); n != nil && !n.closed.Load() {
 		go n.node.Start()
 	}
 }
@@ -294,10 +292,10 @@ func cw_node_start(nodeID C.int64_t) {
 //export cw_node_close
 func cw_node_close(nodeID C.int64_t) {
 	id := int64(nodeID)
-	nodesMu.Lock()
-	n := nodes[id]
-	delete(nodes, id)
-	nodesMu.Unlock()
+	weftNodesMu.Lock()
+	n := weftNodes[id]
+	delete(weftNodes, id)
+	weftNodesMu.Unlock()
 	if n != nil {
 		n.closed.Store(true)
 		go func() {
@@ -319,9 +317,9 @@ func cw_tcp_dial(
 	errBuf *C.char,
 	errLen *C.size_t,
 ) C.int64_t {
-	n := getNode(int64(nodeID))
+	n := weftGetNode(int64(nodeID))
 	if n == nil || n.closed.Load() {
-		writeErr(errBuf, errLen, "weft node closed")
+		weftWriteErr(errBuf, errLen, "weft node closed")
 		return 0
 	}
 	ctx := context.Background()
@@ -330,37 +328,37 @@ func cw_tcp_dial(
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutMs)*time.Millisecond)
 		defer cancel()
 	}
-	host := cStringBytes(hostPtr, hostLen)
+	host := weftCStringBytes(hostPtr, hostLen)
 	c, err := n.node.DialTCP(ctx, host, uint16(port))
 	if err != nil {
-		writeErr(errBuf, errLen, err.Error())
+		weftWriteErr(errBuf, errLen, err.Error())
 		return 0
 	}
-	te := &tcpEntry{
+	te := &weftTcpEntry{
 		conn:    c,
 		fn:      readyFn,
 		user:    streamUser,
 		rxSpace: make(chan struct{}, 1),
 		txData:  make(chan struct{}, 1),
 	}
-	id := nextHandle.Add(1)
-	tcpsMu.Lock()
-	tcps[id] = te
-	tcpsMu.Unlock()
+	id := weftNextHandle.Add(1)
+	weftTcpsMu.Lock()
+	weftTcps[id] = te
+	weftTcpsMu.Unlock()
 	go te.readLoop()
 	go te.writeLoop()
 	return C.int64_t(id)
 }
 
-func (t *tcpEntry) wake(events C.int32_t) {
+func (t *weftTcpEntry) wake(events C.int32_t) {
 	C.cw_call_ready(t.fn, t.user, events)
 }
 
-func (t *tcpEntry) readLoop() {
+func (t *weftTcpEntry) readLoop() {
 	tmp := make([]byte, 32*1024)
 	for {
 		t.rxMu.Lock()
-		for len(t.rxBuf) >= tcpRxCap && !t.rxClosed {
+		for len(t.rxBuf) >= weftTcpRxCap && !t.rxClosed {
 			t.rxMu.Unlock()
 			<-t.rxSpace
 			t.rxMu.Lock()
@@ -396,7 +394,7 @@ func (t *tcpEntry) readLoop() {
 	}
 }
 
-func (t *tcpEntry) writeLoop() {
+func (t *weftTcpEntry) writeLoop() {
 	for {
 		t.txMu.Lock()
 		for len(t.txBuf) == 0 && !t.txCloseWr && !t.txClosed {
@@ -446,7 +444,7 @@ func (t *tcpEntry) writeLoop() {
 	}
 }
 
-func (t *tcpEntry) close() {
+func (t *weftTcpEntry) close() {
 	t.closeOnce.Do(func() {
 		t.rxMu.Lock()
 		t.rxClosed = true
@@ -466,16 +464,16 @@ func (t *tcpEntry) close() {
 	})
 }
 
-func getTCP(id int64) *tcpEntry {
-	tcpsMu.RLock()
-	t := tcps[id]
-	tcpsMu.RUnlock()
+func weftGetTCP(id int64) *weftTcpEntry {
+	weftTcpsMu.RLock()
+	t := weftTcps[id]
+	weftTcpsMu.RUnlock()
 	return t
 }
 
 //export cw_tcp_read
 func cw_tcp_read(connID C.int64_t, out *C.uint8_t, capN C.size_t) C.int64_t {
-	t := getTCP(int64(connID))
+	t := weftGetTCP(int64(connID))
 	if t == nil {
 		return C.CW_IO_CLOSED
 	}
@@ -485,7 +483,7 @@ func cw_tcp_read(connID C.int64_t, out *C.uint8_t, capN C.size_t) C.int64_t {
 		if out == nil || capN == 0 {
 			return 0
 		}
-		wasFull := len(t.rxBuf) >= tcpRxCap
+		wasFull := len(t.rxBuf) >= weftTcpRxCap
 		dst := unsafe.Slice((*byte)(unsafe.Pointer(out)), int(capN))
 		n := copy(dst, t.rxBuf)
 		if n == len(t.rxBuf) {
@@ -493,7 +491,7 @@ func cw_tcp_read(connID C.int64_t, out *C.uint8_t, capN C.size_t) C.int64_t {
 		} else {
 			t.rxBuf = append(t.rxBuf[:0], t.rxBuf[n:]...)
 		}
-		if wasFull && len(t.rxBuf) < tcpRxCap {
+		if wasFull && len(t.rxBuf) < weftTcpRxCap {
 			select {
 			case t.rxSpace <- struct{}{}:
 			default:
@@ -515,7 +513,7 @@ func cw_tcp_read(connID C.int64_t, out *C.uint8_t, capN C.size_t) C.int64_t {
 
 //export cw_tcp_write
 func cw_tcp_write(connID C.int64_t, data *C.uint8_t, dataLen C.size_t) C.int64_t {
-	t := getTCP(int64(connID))
+	t := weftGetTCP(int64(connID))
 	if t == nil {
 		return C.CW_IO_CLOSED
 	}
@@ -527,7 +525,7 @@ func cw_tcp_write(connID C.int64_t, data *C.uint8_t, dataLen C.size_t) C.int64_t
 	if t.txErr != nil {
 		return C.CW_IO_FAILED
 	}
-	avail := tcpTxCap - len(t.txBuf)
+	avail := weftTcpTxCap - len(t.txBuf)
 	if avail <= 0 {
 		return C.CW_IO_AGAIN
 	}
@@ -548,7 +546,7 @@ func cw_tcp_write(connID C.int64_t, data *C.uint8_t, dataLen C.size_t) C.int64_t
 
 //export cw_tcp_close_write
 func cw_tcp_close_write(connID C.int64_t) C.int32_t {
-	t := getTCP(int64(connID))
+	t := weftGetTCP(int64(connID))
 	if t == nil {
 		return C.CW_IO_CLOSED
 	}
@@ -565,10 +563,10 @@ func cw_tcp_close_write(connID C.int64_t) C.int32_t {
 //export cw_tcp_close
 func cw_tcp_close(connID C.int64_t) {
 	id := int64(connID)
-	tcpsMu.Lock()
-	t := tcps[id]
-	delete(tcps, id)
-	tcpsMu.Unlock()
+	weftTcpsMu.Lock()
+	t := weftTcps[id]
+	delete(weftTcps, id)
+	weftTcpsMu.Unlock()
 	if t != nil {
 		t.close()
 	}
@@ -582,35 +580,35 @@ func cw_udp_open(
 	errBuf *C.char,
 	errLen *C.size_t,
 ) C.int64_t {
-	n := getNode(int64(nodeID))
+	n := weftGetNode(int64(nodeID))
 	if n == nil || n.closed.Load() {
-		writeErr(errBuf, errLen, "weft node closed")
+		weftWriteErr(errBuf, errLen, "weft node closed")
 		return 0
 	}
 	pc, err := n.node.ListenPacket(context.Background())
 	if err != nil {
-		writeErr(errBuf, errLen, err.Error())
+		weftWriteErr(errBuf, errLen, err.Error())
 		return 0
 	}
-	ue := &udpEntry{
+	ue := &weftUdpEntry{
 		pc:      pc,
 		fn:      readyFn,
 		user:    udpUser,
 		rxSpace: make(chan struct{}, 1),
 	}
-	id := nextHandle.Add(1)
-	udpsMu.Lock()
-	udps[id] = ue
-	udpsMu.Unlock()
+	id := weftNextHandle.Add(1)
+	weftUdpsMu.Lock()
+	weftUdps[id] = ue
+	weftUdpsMu.Unlock()
 	go ue.readLoop()
 	return C.int64_t(id)
 }
 
-func (u *udpEntry) readLoop() {
-	buf := make([]byte, udpMaxSize)
+func (u *weftUdpEntry) readLoop() {
+	buf := make([]byte, weftUdpMaxSize)
 	for {
 		u.rxMu.Lock()
-		for len(u.rxQueue) >= udpQueueCap && !u.rxClosed {
+		for len(u.rxQueue) >= weftUdpQueueCap && !u.rxClosed {
 			u.rxMu.Unlock()
 			<-u.rxSpace
 			u.rxMu.Lock()
@@ -641,7 +639,7 @@ func (u *udpEntry) readLoop() {
 		u.rxMu.Lock()
 		closed := u.rxClosed
 		if !closed {
-			u.rxQueue = append(u.rxQueue, udpPacket{data: pkt, addr: addrStr})
+			u.rxQueue = append(u.rxQueue, weftUdpPacket{data: pkt, addr: addrStr})
 		}
 		u.rxMu.Unlock()
 		if !closed {
@@ -650,10 +648,10 @@ func (u *udpEntry) readLoop() {
 	}
 }
 
-func getUDP(id int64) *udpEntry {
-	udpsMu.RLock()
-	u := udps[id]
-	udpsMu.RUnlock()
+func weftGetUDP(id int64) *weftUdpEntry {
+	weftUdpsMu.RLock()
+	u := weftUdps[id]
+	weftUdpsMu.RUnlock()
 	return u
 }
 
@@ -666,19 +664,19 @@ func cw_udp_recv(
 	addrCap C.size_t,
 	addrLen *C.size_t,
 ) C.int64_t {
-	u := getUDP(int64(udpID))
+	u := weftGetUDP(int64(udpID))
 	if u == nil {
 		return C.CW_IO_CLOSED
 	}
 	u.rxMu.Lock()
 	defer u.rxMu.Unlock()
 	if len(u.rxQueue) > 0 {
-		wasFull := len(u.rxQueue) >= udpQueueCap
+		wasFull := len(u.rxQueue) >= weftUdpQueueCap
 		pkt := u.rxQueue[0]
 		copy(u.rxQueue, u.rxQueue[1:])
-		u.rxQueue[len(u.rxQueue)-1] = udpPacket{}
+		u.rxQueue[len(u.rxQueue)-1] = weftUdpPacket{}
 		u.rxQueue = u.rxQueue[:len(u.rxQueue)-1]
-		if wasFull && len(u.rxQueue) < udpQueueCap {
+		if wasFull && len(u.rxQueue) < weftUdpQueueCap {
 			select {
 			case u.rxSpace <- struct{}{}:
 			default:
@@ -705,10 +703,10 @@ func cw_udp_recv(
 	return C.CW_IO_AGAIN
 }
 
-type rawAddr string
+type weftRawAddr string
 
-func (r rawAddr) Network() string { return "udp" }
-func (r rawAddr) String() string  { return string(r) }
+func (r weftRawAddr) Network() string { return "udp" }
+func (r weftRawAddr) String() string  { return string(r) }
 
 //export cw_udp_send
 func cw_udp_send(
@@ -718,11 +716,11 @@ func cw_udp_send(
 	addrPtr *C.char,
 	addrLen C.size_t,
 ) C.int64_t {
-	u := getUDP(int64(udpID))
+	u := weftGetUDP(int64(udpID))
 	if u == nil {
 		return C.CW_IO_CLOSED
 	}
-	dst := cStringBytes(addrPtr, addrLen)
+	dst := weftCStringBytes(addrPtr, addrLen)
 	var payload []byte
 	if dataLen > 0 && data != nil {
 		payload = C.GoBytes(unsafe.Pointer(data), C.int(dataLen))
@@ -731,7 +729,7 @@ func cw_udp_send(
 	if ap, err := netip.ParseAddrPort(dst); err == nil {
 		target = net.UDPAddrFromAddrPort(ap)
 	} else {
-		target = rawAddr(dst)
+		target = weftRawAddr(dst)
 	}
 	n, err := u.pc.WriteTo(payload, target)
 	if err != nil {
@@ -743,10 +741,10 @@ func cw_udp_send(
 //export cw_udp_close
 func cw_udp_close(udpID C.int64_t) {
 	id := int64(udpID)
-	udpsMu.Lock()
-	u := udps[id]
-	delete(udps, id)
-	udpsMu.Unlock()
+	weftUdpsMu.Lock()
+	u := weftUdps[id]
+	delete(weftUdps, id)
+	weftUdpsMu.Unlock()
 	if u != nil {
 		u.closeOnce.Do(func() {
 			u.rxMu.Lock()
